@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./supabaseClient";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -18,7 +18,13 @@ import {
   ArrowLeft,
   Reply,
   Trash2,
-  CheckCircle2
+  CheckCircle2,
+  MessageSquare,
+  Phone,
+  Video,
+  PhoneOff,
+  Mic,
+  MicOff
 } from "lucide-react";
 import "./App.css";
 
@@ -27,6 +33,7 @@ const TRANSLATIONS: Record<string, Record<string, string>> = {
     inbox: "Hộp thư đến",
     sent: "Đã gửi",
     compose: "Soạn thư",
+    chat: "Chat & Gọi",
     setting: "Cài đặt",
     logout: "Đăng xuất",
     search: "Tìm kiếm",
@@ -48,12 +55,21 @@ const TRANSLATIONS: Record<string, Record<string, string>> = {
     delete: "Xóa",
     lang: "Ngôn ngữ",
     errDomain: "Email phải kết thúc bằng @cuchimail (không có .com)",
-    regSuccess: "Đăng ký thành công! Bạn có thể đăng nhập ngay."
+    regSuccess: "Đăng ký thành công! Bạn có thể đăng nhập ngay.",
+    chatPlaceholder: "Nhập tin nhắn...",
+    peerPlaceholder: "Nhập @cuchimail để chat/gọi...",
+    voiceCall: "Gọi thoại",
+    videoCall: "Gọi video",
+    hangup: "Kết thúc",
+    incomingCall: "Cuộc gọi đến từ",
+    accept: "Nghe máy",
+    decline: "Từ chối"
   },
   en: {
     inbox: "Inbox",
     sent: "Sent",
     compose: "Compose",
+    chat: "Chat & Call",
     setting: "Settings",
     logout: "Logout",
     search: "Search",
@@ -75,7 +91,15 @@ const TRANSLATIONS: Record<string, Record<string, string>> = {
     delete: "Delete",
     lang: "Language",
     errDomain: "Email must end with @cuchimail (no .com)",
-    regSuccess: "Registered! You can log in now."
+    regSuccess: "Registered! You can log in now.",
+    chatPlaceholder: "Type a message...",
+    peerPlaceholder: "Enter @cuchimail to chat/call...",
+    voiceCall: "Voice call",
+    videoCall: "Video call",
+    hangup: "End call",
+    incomingCall: "Incoming call from",
+    accept: "Accept",
+    decline: "Decline"
   }
 };
 
@@ -83,9 +107,13 @@ const toAuthEmail = (mail: string) => `${mail.trim().toLowerCase()}.local`;
 const toDisplayEmail = (authMail?: string) =>
   authMail ? authMail.replace(/\.local$/i, "") : "";
 
+const ICE_SERVERS = {
+  iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
+};
+
 export default function App() {
   const [session, setSession] = useState<any>(null);
-  const [view, setView] = useState<"inbox" | "sent" | "compose" | "setting">("inbox");
+  const [view, setView] = useState<"inbox" | "sent" | "compose" | "chat" | "setting">("inbox");
   const [lang, setLang] = useState<string>(() => localStorage.getItem("cuchi_lang") || "vi");
   const [mails, setMails] = useState<any[]>([]);
   const [selectedMail, setSelectedMail] = useState<any>(null);
@@ -159,7 +187,7 @@ export default function App() {
 
   if (!session) return <AuthUI t={t} lang={lang} setLang={changeLang} />;
 
-  const switchView = (nextView: "inbox" | "sent" | "compose" | "setting") => {
+  const switchView = (nextView: "inbox" | "sent" | "compose" | "chat" | "setting") => {
     setView(nextView);
     setSelectedMail(null);
     if (nextView !== "compose") setReplyTarget(null);
@@ -236,6 +264,12 @@ export default function App() {
               label={t.compose}
               active={view === "compose"}
               onClick={() => switchView("compose")}
+            />
+            <SidebarItem
+              icon={<MessageSquare size={16} />}
+              label={t.chat}
+              active={view === "chat"}
+              onClick={() => switchView("chat")}
             />
             <SidebarItem
               icon={<Settings size={16} />}
@@ -360,7 +394,18 @@ export default function App() {
 
           <div className="mac-detail-body">
             <AnimatePresence mode="wait">
-              {view === "compose" ? (
+              {view === "chat" ? (
+                <motion.div
+                  key="chat"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -8 }}
+                  transition={{ duration: 0.18 }}
+                  className="mac-panel-wrap mac-chat-wrap"
+                >
+                  <ChatCallView t={t} user={currentUserEmail} mails={mails} />
+                </motion.div>
+              ) : view === "compose" ? (
                 <motion.div
                   key="compose"
                   initial={{ opacity: 0, y: 8 }}
@@ -422,6 +467,389 @@ export default function App() {
           </div>
         </main>
       </motion.div>
+    </div>
+  );
+}
+
+/* ================= CHAT REALTIME + WEBRTC CALL ================= */
+
+function ChatCallView({ t, user, mails }: any) {
+  const recentPeers = useMemo(() => {
+    const set = new Set<string>();
+    (mails || []).forEach((m: any) => {
+      if (m.sender_email && m.sender_email !== user) set.add(m.sender_email);
+      if (m.recipient_email && m.recipient_email !== user) set.add(m.recipient_email);
+    });
+    return Array.from(set);
+  }, [mails, user]);
+
+  const [peerInput, setPeerInput] = useState(recentPeers[0] || "");
+  const [activePeer, setActivePeer] = useState(recentPeers[0] || "");
+  const [messages, setMessages] = useState<any[]>([]);
+  const [text, setText] = useState("");
+  const [callState, setCallState] = useState<"idle" | "calling" | "incoming" | "connected">("idle");
+  const [isVideoCall, setIsVideoCall] = useState(false);
+  const [muted, setMuted] = useState(false);
+
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const incomingOfferRef = useRef<{ from: string; offer: RTCSessionDescriptionInit; video: boolean } | null>(null);
+  const signalChannelRef = useRef<any>(null);
+  const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  const cleanupCall = () => {
+    pcRef.current?.close();
+    pcRef.current = null;
+    localStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+    localStreamRef.current = null;
+    if (localVideoRef.current) localVideoRef.current.srcObject = null;
+    if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
+    incomingOfferRef.current = null;
+    setMuted(false);
+    setCallState("idle");
+  };
+
+  const createPeerConnection = (targetPeer: string) => {
+    const pc = new RTCPeerConnection(ICE_SERVERS);
+
+    pc.onicecandidate = (ev) => {
+      if (ev.candidate && signalChannelRef.current) {
+        signalChannelRef.current.send({
+          type: "broadcast",
+          event: "signal",
+          payload: {
+            from: user,
+            to: targetPeer,
+            kind: "ice",
+            candidate: ev.candidate
+          }
+        });
+      }
+    };
+
+    pc.ontrack = (ev) => {
+      if (remoteVideoRef.current && ev.streams[0]) {
+        remoteVideoRef.current.srcObject = ev.streams[0];
+      }
+    };
+
+    pcRef.current = pc;
+    return pc;
+  };
+
+  // Kênh tín hiệu WebRTC theo tài khoản của user hiện tại
+  useEffect(() => {
+    if (!user) return;
+    const ch = supabase.channel(`webrtc-${user}`, {
+      config: { broadcast: { self: false } }
+    });
+
+    ch.on("broadcast", { event: "signal" }, async ({ payload }) => {
+      if (!payload || payload.to !== user) return;
+
+      if (payload.kind === "offer") {
+        incomingOfferRef.current = {
+          from: payload.from,
+          offer: payload.offer,
+          video: Boolean(payload.video)
+        };
+        setActivePeer(payload.from);
+        setPeerInput(payload.from);
+        setIsVideoCall(Boolean(payload.video));
+        setCallState("incoming");
+      } else if (payload.kind === "answer" && pcRef.current) {
+        await pcRef.current.setRemoteDescription(new RTCSessionDescription(payload.answer));
+        setCallState("connected");
+      } else if (payload.kind === "ice" && pcRef.current && payload.candidate) {
+        try {
+          await pcRef.current.addIceCandidate(new RTCIceCandidate(payload.candidate));
+        } catch {
+          // Bỏ qua ICE đến sớm trước khi setRemoteDescription
+        }
+      } else if (payload.kind === "hangup") {
+        cleanupCall();
+      }
+    }).subscribe();
+
+    signalChannelRef.current = ch;
+    return () => {
+      cleanupCall();
+      supabase.removeChannel(ch);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user]);
+
+  // Tải lịch sử chat & lắng nghe realtime giữa user và activePeer
+  useEffect(() => {
+    if (!user || !activePeer) {
+      setMessages([]);
+      return;
+    }
+
+    const loadChat = async () => {
+      const { data } = await supabase
+        .from("messages")
+        .select("*")
+        .or(
+          `and(sender_email.eq.${user},recipient_email.eq.${activePeer}),and(sender_email.eq.${activePeer},recipient_email.eq.${user})`
+        )
+        .order("created_at", { ascending: true });
+      setMessages(data || []);
+    };
+
+    loadChat();
+
+    const sub = supabase
+      .channel(`chat-${user}-${activePeer}`)
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "messages" }, (payload) => {
+        const m: any = payload.new;
+        const related =
+          (m.sender_email === user && m.recipient_email === activePeer) ||
+          (m.sender_email === activePeer && m.recipient_email === user);
+        if (related) {
+          setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
+        }
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(sub);
+    };
+  }, [user, activePeer]);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
+
+  const selectPeer = (target: string) => {
+    const clean = target.trim().toLowerCase();
+    if (!clean.endsWith("@cuchimail") || clean.includes(".com")) {
+      alert(t.errDomain);
+      return;
+    }
+    setActivePeer(clean);
+    setPeerInput(clean);
+  };
+
+  const handleSendMessage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activePeer || !text.trim()) return;
+    const msgContent = text.trim();
+    setText("");
+    const { error } = await supabase.from("messages").insert({
+      sender_email: user,
+      recipient_email: activePeer,
+      content: msgContent
+    });
+    if (error) alert(error.message);
+  };
+
+  const startCall = async (video: boolean) => {
+    if (!activePeer) {
+      alert(t.errDomain);
+      return;
+    }
+    try {
+      setIsVideoCall(video);
+      setCallState("calling");
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video });
+      localStreamRef.current = stream;
+      if (localVideoRef.current && video) localVideoRef.current.srcObject = stream;
+
+      const pc = createPeerConnection(activePeer);
+      stream.getTracks().forEach((tr) => pc.addTrack(tr, stream));
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+
+      const remoteCh = supabase.channel(`webrtc-${activePeer}`);
+      await remoteCh.subscribe();
+      await remoteCh.send({
+        type: "broadcast",
+        event: "signal",
+        payload: { from: user, to: activePeer, kind: "offer", offer, video }
+      });
+      await supabase.removeChannel(remoteCh);
+    } catch {
+      alert("Không thể truy cập micro/camera");
+      cleanupCall();
+    }
+  };
+
+  const acceptCall = async () => {
+    const inc = incomingOfferRef.current;
+    if (!inc) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: inc.video });
+      localStreamRef.current = stream;
+      if (localVideoRef.current && inc.video) localVideoRef.current.srcObject = stream;
+
+      const pc = createPeerConnection(inc.from);
+      stream.getTracks().forEach((tr) => pc.addTrack(tr, stream));
+
+      await pc.setRemoteDescription(new RTCSessionDescription(inc.offer));
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+
+      const remoteCh = supabase.channel(`webrtc-${inc.from}`);
+      await remoteCh.subscribe();
+      await remoteCh.send({
+        type: "broadcast",
+        event: "signal",
+        payload: { from: user, to: inc.from, kind: "answer", answer }
+      });
+      await supabase.removeChannel(remoteCh);
+      setCallState("connected");
+    } catch {
+      cleanupCall();
+    }
+  };
+
+  const hangupCall = async () => {
+    if (activePeer) {
+      const remoteCh = supabase.channel(`webrtc-${activePeer}`);
+      await remoteCh.subscribe();
+      await remoteCh.send({
+        type: "broadcast",
+        event: "signal",
+        payload: { from: user, to: activePeer, kind: "hangup" }
+      });
+      await supabase.removeChannel(remoteCh);
+    }
+    cleanupCall();
+  };
+
+  const toggleMute = () => {
+    const audioTrack = localStreamRef.current?.getAudioTracks()[0];
+    if (audioTrack) {
+      audioTrack.enabled = muted;
+      setMuted(!muted);
+    }
+  };
+
+  return (
+    <div className="mac-chat-box">
+      <div className="mac-chat-topbar">
+        <form
+          className="mac-peer-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            selectPeer(peerInput);
+          }}
+        >
+          <input
+            placeholder={t.peerPlaceholder}
+            value={peerInput}
+            onChange={(e) => setPeerInput(e.target.value)}
+          />
+          <button type="submit" className="mac-mini-btn">OK</button>
+        </form>
+
+        <div className="mac-call-actions">
+          <button
+            type="button"
+            className="mac-icon-btn"
+            title={t.voiceCall}
+            disabled={!activePeer || callState !== "idle"}
+            onClick={() => startCall(false)}
+          >
+            <Phone size={15} />
+          </button>
+          <button
+            type="button"
+            className="mac-icon-btn"
+            title={t.videoCall}
+            disabled={!activePeer || callState !== "idle"}
+            onClick={() => startCall(true)}
+          >
+            <Video size={15} />
+          </button>
+        </div>
+      </div>
+
+      {recentPeers.length > 0 && (
+        <div className="mac-recent-peers">
+          {recentPeers.map((p) => (
+            <button
+              key={p}
+              type="button"
+              className={`mac-peer-chip ${activePeer === p ? "active" : ""}`}
+              onClick={() => selectPeer(p)}
+            >
+              {p}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {callState !== "idle" && (
+        <div className="mac-call-banner">
+          <span>
+            {callState === "incoming"
+              ? `${t.incomingCall} ${activePeer}...`
+              : `${activePeer} • ${callState}`}
+          </span>
+          {isVideoCall && (
+            <div className="mac-video-grid">
+              <video ref={remoteVideoRef} autoPlay playsInline />
+              <video ref={localVideoRef} autoPlay playsInline muted />
+            </div>
+          )}
+          <div className="mac-call-btns">
+            {callState === "incoming" ? (
+              <>
+                <button type="button" className="mac-primary-btn" onClick={acceptCall}>
+                  {t.accept}
+                </button>
+                <button type="button" className="mac-logout-btn" onClick={hangupCall}>
+                  {t.decline}
+                </button>
+              </>
+            ) : (
+              <>
+                <button type="button" className="mac-icon-btn" onClick={toggleMute}>
+                  {muted ? <MicOff size={15} /> : <Mic size={15} />}
+                </button>
+                <button type="button" className="mac-logout-btn" onClick={hangupCall}>
+                  <PhoneOff size={15} /> {t.hangup}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="mac-chat-messages">
+        {messages.map((m) => {
+          const mine = m.sender_email === user;
+          return (
+            <div key={m.id} className={`mac-bubble ${mine ? "mine" : "theirs"}`}>
+              <p>{m.content}</p>
+              <span>
+                {new Date(m.created_at).toLocaleTimeString([], {
+                  hour: "2-digit",
+                  minute: "2-digit"
+                })}
+              </span>
+            </div>
+          );
+        })}
+        <div ref={bottomRef} />
+      </div>
+
+      <form className="mac-chat-input-row" onSubmit={handleSendMessage}>
+        <input
+          placeholder={t.chatPlaceholder}
+          value={text}
+          disabled={!activePeer}
+          onChange={(e) => setText(e.target.value)}
+        />
+        <button type="submit" className="mac-primary-btn" disabled={!activePeer || !text.trim()}>
+          <Send size={15} />
+        </button>
+      </form>
     </div>
   );
 }
