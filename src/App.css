@@ -772,4 +772,159 @@ body {
     flex-direction: column;
     align-items: flex-start;
   }
+  /* --- CHAT & CALL --- */
+.mac-chat-wrap {
+  max-width: 820px;
+  height: 100%;
 }
+
+.mac-chat-box {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  gap: 10px;
+}
+
+.mac-chat-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mac-peer-form {
+  display: flex;
+  gap: 6px;
+  flex: 1;
+}
+
+.mac-peer-form input {
+  flex: 1;
+  border: 1px solid var(--mac-border);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 13px;
+  outline: none;
+}
+
+.mac-mini-btn {
+  border: 1px solid var(--mac-border);
+  background: #f6f7f9;
+  border-radius: 8px;
+  padding: 0 12px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.mac-call-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.mac-recent-peers {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mac-peer-chip {
+  border: 1px solid var(--mac-border);
+  background: #f6f7f9;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.mac-peer-chip.active {
+  background: var(--mac-accent);
+  color: #fff;
+  border-color: var(--mac-accent);
+}
+
+.mac-call-banner {
+  border: 1px solid var(--mac-border);
+  background: #f6f7f9;
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mac-video-grid {
+  display: grid;
+  grid-template-columns: 1fr 140px;
+  gap: 8px;
+}
+
+.mac-video-grid video {
+  width: 100%;
+  max-height: 220px;
+  background: #111;
+  border-radius: 8px;
+  object-fit: cover;
+}
+
+.mac-call-btns {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.mac-chat-messages {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--mac-border);
+  border-radius: 10px;
+  background: #fafafa;
+}
+
+.mac-bubble {
+  max-width: 75%;
+  padding: 8px 12px;
+  border-radius: 12px;
+  font-size: 13px;
+}
+
+.mac-bubble.mine {
+  align-self: flex-end;
+  background: var(--mac-accent);
+  color: #fff;
+}
+
+.mac-bubble.theirs {
+  align-self: flex-start;
+  background: #e9eaee;
+  color: var(--mac-text);
+}
+
+.mac-bubble span {
+  display: block;
+  font-size: 10px;
+  opacity: 0.75;
+  margin-top: 2px;
+  text-align: right;
+}
+
+.mac-chat-input-row {
+  display: flex;
+  gap: 8px;
+}
+
+.mac-chat-input-row input {
+  flex: 1;
+  border: 1px solid var(--mac-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 14px;
+  outline: none;
+}
+  
